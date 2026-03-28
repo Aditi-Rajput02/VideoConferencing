@@ -1,0 +1,18 @@
+{
+  "meeting": {
+    "requireApproval": true,
+    "description": "Set requireApproval to true so host/sub-host must approve each verified member before they join. Set to false to let verified members join instantly."
+  },
+  "hosts": [
+    { "id": "host001", "name": "Prof. Smith",   "email": "smith@university.edu",   "role": "host"     },
+    { "id": "host002", "name": "Dr. Johnson",   "email": "johnson@university.edu", "role": "sub-host" }
+  ],
+  "allowedMembers": [
+    { "studentId": "STU001", "email": "alice@student.edu",   "name": "Alice Johnson" },
+    { "studentId": "STU002", "email": "bob@student.edu",     "name": "Bob Williams"  },
+    { "studentId": "STU003", "email": "carol@student.edu",   "name": "Carol Davis"   },
+    { "studentId": "STU004", "email": "david@student.edu",   "name": "David Martinez"},
+    { "studentId": "STU005", "email": "eve@student.edu",     "name": "Eve Thompson"  },
+    { "studentId": "STU006", "email": "frank@student.edu",   "name": "Frank Wilson"  }
+  ]
+}

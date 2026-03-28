@@ -1,0 +1,26 @@
+[
+  {
+    "id": "req_1774674773421",
+    "roomName": "standup",
+    "memberName": "Alice Johnson",
+    "studentId": "STU001",
+    "email": "alice@student.edu",
+    "status": "approved"
+  },
+  {
+    "id": "req_1774674828311",
+    "roomName": "standup",
+    "memberName": "Alice Johnson",
+    "studentId": "STU001",
+    "email": "alice@student.edu",
+    "status": "approved"
+  },
+  {
+    "id": "req_1774683332539",
+    "roomName": "standup",
+    "memberName": "Alice Johnson",
+    "studentId": "STU001",
+    "email": "alice@student.edu",
+    "status": "approved"
+  }
+]
