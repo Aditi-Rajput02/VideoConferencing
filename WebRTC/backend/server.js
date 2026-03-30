@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
@@ -10,6 +10,41 @@ const server = http.createServer(app);
 
 const PORT = process.env.PORT || 5000;
 const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
+
+// TURN server credentials from .env (optional - falls back to STUN only)
+const TURN_URL      = process.env.TURN_URL      || null;
+const TURN_USERNAME = process.env.TURN_USERNAME  || null;
+const TURN_PASSWORD = process.env.TURN_PASSWORD  || null;
+
+// Build ICE server list to send to clients
+function buildIceServers() {
+  const iceServers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
+  ];
+
+  // Add TURN server if configured
+  if (TURN_URL && TURN_USERNAME && TURN_PASSWORD) {
+    iceServers.push({
+      urls: TURN_URL,
+      username: TURN_USERNAME,
+      credential: TURN_PASSWORD,
+    });
+    // Also add TURNS (TURN over TLS) if the URL supports it
+    if (TURN_URL.startsWith('turn:')) {
+      iceServers.push({
+        urls: TURN_URL.replace('turn:', 'turns:'),
+        username: TURN_USERNAME,
+        credential: TURN_PASSWORD,
+      });
+    }
+  }
+
+  return iceServers;
+}
 
 // Configure CORS
 app.use(cors({
@@ -26,13 +61,19 @@ const io = new Server(server, {
     origin: CLIENT_URL,
     methods: ['GET', 'POST'],
     credentials: true
-  }
+  },
+  pingTimeout: 60000,
+  pingInterval: 25000,
 });
 
 // In-memory store for rooms
+// Room structure:
+// {
+//   id, createdAt, messages[],
+//   participants: Map<socketId, { id, name, joinedAt, audioEnabled, videoEnabled, isScreenSharing, handRaised }>
+// }
 const rooms = new Map();
 
-// Helper: get or create room
 function getOrCreateRoom(roomId) {
   if (!rooms.has(roomId)) {
     rooms.set(roomId, {
@@ -45,9 +86,20 @@ function getOrCreateRoom(roomId) {
   return rooms.get(roomId);
 }
 
-// REST API Routes
+// ─── REST API ────────────────────────────────────────────────────────────────
+
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    rooms: rooms.size,
+    iceServers: buildIceServers().length,
+  });
+});
+
+// Return ICE server config to clients (so TURN credentials stay server-side)
+app.get('/api/ice-servers', (req, res) => {
+  res.json({ iceServers: buildIceServers() });
 });
 
 app.get('/api/rooms', (req, res) => {
@@ -68,33 +120,44 @@ app.post('/api/rooms/create', (req, res) => {
 app.get('/api/rooms/:roomId', (req, res) => {
   const { roomId } = req.params;
   const room = rooms.get(roomId);
-  if (!room) {
-    return res.status(404).json({ error: 'Room not found' });
-  }
+  if (!room) return res.status(404).json({ error: 'Room not found' });
+
   res.json({
     id: room.id,
     participantCount: room.participants.size,
     participants: Array.from(room.participants.values()).map(p => ({
       id: p.id,
       name: p.name,
-      joinedAt: p.joinedAt
+      joinedAt: p.joinedAt,
+      audioEnabled: p.audioEnabled,
+      videoEnabled: p.videoEnabled,
+      isScreenSharing: p.isScreenSharing,
+      handRaised: p.handRaised,
     })),
     createdAt: room.createdAt
   });
 });
 
-// Socket.io signaling
-io.on('connection', (socket) => {
-  console.log(`[Socket] Client connected: ${socket.id}`);
+// ─── SOCKET.IO SIGNALING ─────────────────────────────────────────────────────
 
-  // Join a room
+io.on('connection', (socket) => {
+  console.log(`[Socket] Connected: ${socket.id}`);
+
+  // ── JOIN ROOM ──────────────────────────────────────────────────────────────
   socket.on('join-room', ({ roomId, userName }) => {
+    if (!roomId || !userName) return;
+
     const room = getOrCreateRoom(roomId);
 
     const participant = {
       id: socket.id,
-      name: userName || `User-${socket.id.substring(0, 4)}`,
-      joinedAt: new Date().toISOString()
+      name: userName.trim() || `User-${socket.id.substring(0, 4)}`,
+      joinedAt: new Date().toISOString(),
+      // State sync fields
+      audioEnabled: true,
+      videoEnabled: true,
+      isScreenSharing: false,
+      handRaised: false,
     };
 
     room.participants.set(socket.id, participant);
@@ -102,130 +165,197 @@ io.on('connection', (socket) => {
     socket.roomId = roomId;
     socket.userName = participant.name;
 
-    console.log(`[Room] ${participant.name} joined room ${roomId}`);
+    console.log(`[Room] "${participant.name}" joined room ${roomId} (${room.participants.size} total)`);
 
-    // Send existing participants to the new user
+    // Send existing participants + chat history + ICE config to the new user
     const existingParticipants = Array.from(room.participants.values())
-      .filter(p => p.id !== socket.id);
+      .filter(p => p.id !== socket.id)
+      .map(p => ({
+        id: p.id,
+        name: p.name,
+        audioEnabled: p.audioEnabled,
+        videoEnabled: p.videoEnabled,
+        isScreenSharing: p.isScreenSharing,
+        handRaised: p.handRaised,
+      }));
 
     socket.emit('room-joined', {
       roomId,
       participants: existingParticipants,
-      messages: room.messages.slice(-50) // last 50 messages
+      chatHistory: room.messages.slice(-50),
+      iceServers: buildIceServers(),   // ← send ICE config on join
     });
 
-    // Notify others in the room
+    // Notify everyone else that a new user joined (with their initial state)
     socket.to(roomId).emit('user-joined', {
       userId: socket.id,
-      userName: participant.name
+      userName: participant.name,
+      audioEnabled: participant.audioEnabled,
+      videoEnabled: participant.videoEnabled,
+      isScreenSharing: participant.isScreenSharing,
+      handRaised: participant.handRaised,
     });
   });
 
-  // WebRTC Offer
+  // ── WEBRTC SIGNALING ───────────────────────────────────────────────────────
+
+  // Offer: caller → callee
   socket.on('offer', ({ targetId, offer }) => {
-    console.log(`[WebRTC] Offer from ${socket.id} to ${targetId}`);
+    if (!targetId || !offer) return;
+    console.log(`[WebRTC] Offer: ${socket.id} → ${targetId}`);
     io.to(targetId).emit('offer', {
       fromId: socket.id,
       fromName: socket.userName,
-      offer
+      offer,
     });
   });
 
-  // WebRTC Answer
+  // Answer: callee → caller
   socket.on('answer', ({ targetId, answer }) => {
-    console.log(`[WebRTC] Answer from ${socket.id} to ${targetId}`);
+    if (!targetId || !answer) return;
+    console.log(`[WebRTC] Answer: ${socket.id} → ${targetId}`);
     io.to(targetId).emit('answer', {
       fromId: socket.id,
-      answer
+      answer,
     });
   });
 
-  // ICE Candidate
+  // ICE Candidate: trickle ICE relay
   socket.on('ice-candidate', ({ targetId, candidate }) => {
+    if (!targetId || !candidate) return;
     io.to(targetId).emit('ice-candidate', {
       fromId: socket.id,
-      candidate
+      candidate,
     });
   });
 
-  // Chat message
-  socket.on('chat-message', ({ roomId, message }) => {
+  // ── STATE SYNC ─────────────────────────────────────────────────────────────
+
+  // Mute / unmute / video on / off
+  socket.on('media-state-change', ({ roomId, audioEnabled, videoEnabled }) => {
     const room = rooms.get(roomId);
     if (!room) return;
+
+    // Persist state on server
+    const participant = room.participants.get(socket.id);
+    if (participant) {
+      participant.audioEnabled = audioEnabled;
+      participant.videoEnabled = videoEnabled;
+    }
+
+    // Broadcast to everyone else in the room
+    socket.to(roomId).emit('user-media-state-change', {
+      userId: socket.id,
+      userName: socket.userName,
+      audioEnabled,
+      videoEnabled,
+    });
+
+    console.log(`[State] ${socket.userName} audio=${audioEnabled} video=${videoEnabled}`);
+  });
+
+  // Screen share started / stopped
+  socket.on('screen-share-state', ({ roomId, isSharing }) => {
+    const room = rooms.get(roomId);
+    if (!room) return;
+
+    const participant = room.participants.get(socket.id);
+    if (participant) participant.isScreenSharing = isSharing;
+
+    socket.to(roomId).emit('user-screen-share-state', {
+      userId: socket.id,
+      userName: socket.userName,
+      isSharing,
+    });
+
+    console.log(`[State] ${socket.userName} screen-share=${isSharing}`);
+  });
+
+  // Raise / lower hand
+  socket.on('raise-hand', ({ roomId, raised }) => {
+    const room = rooms.get(roomId);
+    if (!room) return;
+
+    const participant = room.participants.get(socket.id);
+    if (participant) participant.handRaised = raised;
+
+    socket.to(roomId).emit('user-raise-hand', {
+      userId: socket.id,
+      userName: socket.userName,
+      raised,
+    });
+
+    console.log(`[State] ${socket.userName} hand-raised=${raised}`);
+  });
+
+  // ── CHAT ───────────────────────────────────────────────────────────────────
+
+  socket.on('chat-message', ({ roomId, message }) => {
+    const room = rooms.get(roomId);
+    if (!room || !message?.trim()) return;
 
     const msgObj = {
       id: uuidv4(),
       userId: socket.id,
       userName: socket.userName,
-      message,
-      timestamp: new Date().toISOString()
+      message: message.trim().substring(0, 1000), // cap at 1000 chars
+      timestamp: new Date().toISOString(),
     };
 
     room.messages.push(msgObj);
-    // Keep only last 200 messages
     if (room.messages.length > 200) {
       room.messages = room.messages.slice(-200);
     }
 
+    // Broadcast to ALL in room (including sender for confirmation)
     io.to(roomId).emit('chat-message', msgObj);
   });
 
-  // Media state changes (mute/unmute, video on/off)
-  socket.on('media-state-change', ({ roomId, audioEnabled, videoEnabled }) => {
-    socket.to(roomId).emit('user-media-state-change', {
-      userId: socket.id,
-      audioEnabled,
-      videoEnabled
-    });
-  });
+  // ── DISCONNECT ─────────────────────────────────────────────────────────────
 
-  // Screen sharing state
-  socket.on('screen-share-state', ({ roomId, isSharing }) => {
-    socket.to(roomId).emit('user-screen-share-state', {
-      userId: socket.id,
-      isSharing
-    });
-  });
+  socket.on('disconnect', (reason) => {
+    console.log(`[Socket] Disconnected: ${socket.id} (${reason})`);
 
-  // Raise hand
-  socket.on('raise-hand', ({ roomId, raised }) => {
-    socket.to(roomId).emit('user-raise-hand', {
+    const roomId = socket.roomId;
+    if (!roomId) return;
+
+    const room = rooms.get(roomId);
+    if (!room) return;
+
+    room.participants.delete(socket.id);
+
+    // Notify remaining participants
+    socket.to(roomId).emit('user-left', {
       userId: socket.id,
       userName: socket.userName,
-      raised
     });
-  });
 
-  // Disconnect
-  socket.on('disconnect', () => {
-    console.log(`[Socket] Client disconnected: ${socket.id}`);
-    const roomId = socket.roomId;
-    if (roomId) {
-      const room = rooms.get(roomId);
-      if (room) {
-        room.participants.delete(socket.id);
-        socket.to(roomId).emit('user-left', {
-          userId: socket.id,
-          userName: socket.userName
-        });
+    console.log(`[Room] "${socket.userName}" left room ${roomId} (${room.participants.size} remaining)`);
 
-        // Clean up empty rooms after 5 minutes
-        if (room.participants.size === 0) {
-          setTimeout(() => {
-            const r = rooms.get(roomId);
-            if (r && r.participants.size === 0) {
-              rooms.delete(roomId);
-              console.log(`[Room] Cleaned up empty room: ${roomId}`);
-            }
-          }, 5 * 60 * 1000);
+    // Clean up empty rooms after 5 minutes
+    if (room.participants.size === 0) {
+      setTimeout(() => {
+        const r = rooms.get(roomId);
+        if (r && r.participants.size === 0) {
+          rooms.delete(roomId);
+          console.log(`[Room] Cleaned up empty room: ${roomId}`);
         }
-      }
+      }, 5 * 60 * 1000);
     }
   });
 });
 
+// ─── START SERVER ─────────────────────────────────────────────────────────────
+
 server.listen(PORT, () => {
+  const iceList = buildIceServers();
   console.log(`\n🚀 WebRTC Signaling Server running on port ${PORT}`);
   console.log(`📡 Accepting connections from: ${CLIENT_URL}`);
-  console.log(`🔗 Health check: http://localhost:${PORT}/health\n`);
+  console.log(`🔗 Health check: http://localhost:${PORT}/health`);
+  console.log(`🧊 ICE servers configured: ${iceList.length} (STUN: ${iceList.filter(s => s.urls?.toString().startsWith('stun')).length}, TURN: ${iceList.filter(s => s.urls?.toString().startsWith('turn') || s.urls?.toString().startsWith('turns')).length})`);
+  if (!TURN_URL) {
+    console.log(`⚠️  No TURN server configured. Add TURN_URL, TURN_USERNAME, TURN_PASSWORD to .env for NAT traversal fallback.\n`);
+  } else {
+    console.log(`✅ TURN server: ${TURN_URL}\n`);
+  }
 });

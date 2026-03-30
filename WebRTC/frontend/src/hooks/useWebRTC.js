@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { getSocket, disconnectSocket } from '../services/socket.js'
 
-const ICE_SERVERS = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-  ],
-}
+const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000'
+
+// Default ICE servers (STUN only) used until server sends its config
+const DEFAULT_ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
+  { urls: 'stun:stun4.l.google.com:19302' },
+]
 
 const useWebRTC = (roomId, userName) => {
   const [localStream, setLocalStream] = useState(null)
@@ -23,8 +26,10 @@ const useWebRTC = (roomId, userName) => {
 
   const localStreamRef = useRef(null)
   const screenStreamRef = useRef(null)
-  const cameraTrackRef = useRef(null)  // Keep reference to original camera track
+  const cameraTrackRef = useRef(null)        // Keep reference to original camera track
   const peerConnectionsRef = useRef({})
+  const iceCandidateQueues = useRef({})      // Queue ICE candidates until remote desc is set
+  const iceServersRef = useRef(DEFAULT_ICE_SERVERS) // Dynamic ICE servers from backend
   const socketRef = useRef(null)
   const notifIdRef = useRef(0)
 
@@ -37,7 +42,11 @@ const useWebRTC = (roomId, userName) => {
   }, [])
 
   const createPeerConnection = useCallback((peerId) => {
-    const pc = new RTCPeerConnection(ICE_SERVERS)
+    // Use dynamic ICE servers from backend (includes TURN if configured)
+    const pc = new RTCPeerConnection({ iceServers: iceServersRef.current })
+
+    // Initialize ICE candidate queue for this peer
+    iceCandidateQueues.current[peerId] = []
 
     // Add local tracks
     if (localStreamRef.current) {
@@ -46,17 +55,11 @@ const useWebRTC = (roomId, userName) => {
       })
     }
 
-    // Handle remote stream - fires for new tracks AND replaced tracks
+    // Handle remote stream - fires for new tracks AND replaced tracks (screen share)
     pc.ontrack = (event) => {
-      const [remoteStream] = event.streams
-
-      // Always update with the latest stream to capture track replacements
       setRemoteStreams(prev => {
-        // If we already have a stream for this peer, update it in place
-        // by creating a new MediaStream with the updated tracks
         if (prev[peerId]) {
           const existingStream = prev[peerId]
-          // Remove old tracks of same kind and add new one
           event.streams[0].getTracks().forEach(track => {
             const oldTrack = existingStream.getTracks().find(t => t.kind === track.kind)
             if (oldTrack && oldTrack.id !== track.id) {
@@ -66,14 +69,13 @@ const useWebRTC = (roomId, userName) => {
               existingStream.addTrack(track)
             }
           })
-          // Return new reference to trigger re-render
           return { ...prev, [peerId]: new MediaStream(existingStream.getTracks()) }
         }
-        return { ...prev, [peerId]: remoteStream }
+        return { ...prev, [peerId]: event.streams[0] }
       })
     }
 
-    // Handle ICE candidates
+    // Trickle ICE: send candidates to the remote peer via signaling server
     pc.onicecandidate = (event) => {
       if (event.candidate && socketRef.current) {
         socketRef.current.emit('ice-candidate', {
@@ -83,13 +85,38 @@ const useWebRTC = (roomId, userName) => {
       }
     }
 
+    pc.onicegatheringstatechange = () => {
+      console.log(`[ICE] Gathering state for ${peerId}: ${pc.iceGatheringState}`)
+    }
+
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      console.log(`[WebRTC] Connection state for ${peerId}: ${pc.connectionState}`)
+      if (pc.connectionState === 'failed') {
+        // Try ICE restart on failure
+        pc.restartIce()
+      }
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
         setRemoteStreams(prev => {
           const updated = { ...prev }
           delete updated[peerId]
           return updated
         })
+      }
+    }
+
+    pc.onsignalingstatechange = () => {
+      // Flush queued ICE candidates once remote description is set
+      if (pc.signalingState === 'stable' || pc.signalingState === 'have-remote-offer') {
+        const queue = iceCandidateQueues.current[peerId] || []
+        if (queue.length > 0) {
+          console.log(`[ICE] Flushing ${queue.length} queued candidates for ${peerId}`)
+          queue.forEach(candidate => {
+            pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(err =>
+              console.warn('[ICE] Failed to add queued candidate:', err)
+            )
+          })
+          iceCandidateQueues.current[peerId] = []
+        }
       }
     }
 
@@ -146,9 +173,16 @@ const useWebRTC = (roomId, userName) => {
           socket.emit('join-room', { roomId, userName })
         }
 
-        // Room joined - existing participants
-        socket.on('room-joined', async ({ participants: existingParticipants, chatHistory }) => {
+        // Room joined - existing participants + ICE server config from backend
+        socket.on('room-joined', async ({ participants: existingParticipants, chatHistory, iceServers }) => {
           if (!mounted) return
+
+          // Update ICE servers with backend config (includes TURN if configured)
+          if (iceServers && iceServers.length > 0) {
+            iceServersRef.current = iceServers
+            console.log('[ICE] Using server-provided ICE config:', iceServers.length, 'servers')
+          }
+
           setParticipants(existingParticipants)
           setMessages(chatHistory || [])
 
@@ -165,10 +199,17 @@ const useWebRTC = (roomId, userName) => {
           }
         })
 
-        // New user joined
-        socket.on('user-joined', ({ userId, userName: newUserName }) => {
+        // New user joined - include their initial state
+        socket.on('user-joined', ({ userId, userName: newUserName, audioEnabled: audio, videoEnabled: video, isScreenSharing: sharing, handRaised: hand }) => {
           if (!mounted) return
-          setParticipants(prev => [...prev, { id: userId, name: newUserName }])
+          setParticipants(prev => [...prev, {
+            id: userId,
+            name: newUserName,
+            audioEnabled: audio !== undefined ? audio : true,
+            videoEnabled: video !== undefined ? video : true,
+            isScreenSharing: sharing || false,
+            handRaised: hand || false,
+          }])
           addNotification(`${newUserName} joined the meeting`, 'success')
         })
 
@@ -180,12 +221,29 @@ const useWebRTC = (roomId, userName) => {
           addNotification(`${leftUserName} left the meeting`, 'info')
         })
 
-        // Receive offer
+        // Helper: flush queued ICE candidates after remote desc is set
+        const flushIceCandidates = async (peerId, pc) => {
+          const queue = iceCandidateQueues.current[peerId] || []
+          if (queue.length > 0) {
+            console.log(`[ICE] Flushing ${queue.length} queued candidates for ${peerId}`)
+            for (const candidate of queue) {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(candidate))
+              } catch (err) {
+                console.warn('[ICE] Failed to add queued candidate:', err.message)
+              }
+            }
+            iceCandidateQueues.current[peerId] = []
+          }
+        }
+
+        // Receive offer → set remote desc, create answer, flush ICE queue
         socket.on('offer', async ({ fromId, offer }) => {
           if (!mounted) return
           const pc = createPeerConnection(fromId)
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(offer))
+            await flushIceCandidates(fromId, pc)
             const answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)
             socket.emit('answer', { targetId: fromId, answer })
@@ -194,28 +252,38 @@ const useWebRTC = (roomId, userName) => {
           }
         })
 
-        // Receive answer
+        // Receive answer → set remote desc, flush ICE queue
         socket.on('answer', async ({ fromId, answer }) => {
           if (!mounted) return
           const pc = peerConnectionsRef.current[fromId]
           if (pc) {
             try {
               await pc.setRemoteDescription(new RTCSessionDescription(answer))
+              await flushIceCandidates(fromId, pc)
             } catch (err) {
               console.error('Error handling answer:', err)
             }
           }
         })
 
-        // Receive ICE candidate
+        // Receive ICE candidate - queue if remote description not yet set
         socket.on('ice-candidate', async ({ fromId, candidate }) => {
           if (!mounted) return
           const pc = peerConnectionsRef.current[fromId]
-          if (pc) {
+          if (!pc) return
+
+          // If remote description is not set yet, queue the candidate
+          if (!pc.remoteDescription || !pc.remoteDescription.type) {
+            if (!iceCandidateQueues.current[fromId]) {
+              iceCandidateQueues.current[fromId] = []
+            }
+            iceCandidateQueues.current[fromId].push(candidate)
+            console.log(`[ICE] Queued candidate for ${fromId} (no remote desc yet)`)
+          } else {
             try {
               await pc.addIceCandidate(new RTCIceCandidate(candidate))
             } catch (err) {
-              console.error('Error adding ICE candidate:', err)
+              console.warn('[ICE] Error adding candidate:', err.message)
             }
           }
         })
