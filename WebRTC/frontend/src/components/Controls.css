@@ -1,0 +1,61 @@
+.controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  height: 72px;
+  background: rgba(26, 26, 46, 0.98);
+  border-top: 1px solid rgba(255,255,255,0.06);
+  flex-shrink: 0;
+  gap: 12px;
+}
+.controls-left, .controls-center, .controls-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.controls-center { flex: 1; justify-content: center; }
+
+.ctrl-btn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 14px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.08);
+  border-radius: 12px;
+  color: rgba(255,255,255,0.8);
+  font-size: 0.7rem;
+  transition: all 0.2s;
+  min-width: 56px;
+}
+.ctrl-btn:hover { background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.15); color: #fff; }
+.ctrl-btn.active { background: rgba(108,99,255,0.2); border-color: rgba(108,99,255,0.4); color: #a89fff; }
+.ctrl-btn.leave { background: rgba(244,67,54,0.15); border-color: rgba(244,67,54,0.3); color: #ff6b6b; }
+.ctrl-btn.leave:hover { background: rgba(244,67,54,0.3); }
+
+.ctrl-icon { font-size: 1.3rem; line-height: 1; }
+.ctrl-label { font-size: 0.65rem; white-space: nowrap; }
+
+.ctrl-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: #ff6584;
+  color: white;
+  font-size: 0.6rem;
+  font-weight: 700;
+  border-radius: 10px;
+  padding: 1px 5px;
+  min-width: 16px;
+  text-align: center;
+}
+
+@media (max-width: 600px) {
+  .controls-bar { padding: 0 8px; gap: 4px; }
+  .ctrl-btn { padding: 6px 8px; min-width: 44px; }
+  .ctrl-label { display: none; }
+  .ctrl-icon { font-size: 1.2rem; }
+}

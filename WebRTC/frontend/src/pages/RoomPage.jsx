@@ -1,0 +1,163 @@
+import React, { useState, useEffect } from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import useWebRTC from '../hooks/useWebRTC.js'
+import VideoGrid from '../components/VideoGrid.jsx'
+import Controls from '../components/Controls.jsx'
+import ChatPanel from '../components/ChatPanel.jsx'
+import ParticipantsList from '../components/ParticipantsList.jsx'
+import Notifications from '../components/Notifications.jsx'
+import './RoomPage.css'
+
+const RoomPage = () => {
+  const { roomId } = useParams()
+  const navigate = useNavigate()
+  const userName = sessionStorage.getItem('userName') || 'Guest'
+
+  const [showChat, setShowChat] = useState(false)
+  const [showParticipants, setShowParticipants] = useState(false)
+  const [unreadMessages, setUnreadMessages] = useState(0)
+  const [copied, setCopied] = useState(false)
+
+  const {
+    localStream,
+    remoteStreams,
+    participants,
+    messages,
+    audioEnabled,
+    videoEnabled,
+    isScreenSharing,
+    handRaised,
+    notifications,
+    connectionStatus,
+    toggleAudio,
+    toggleVideo,
+    toggleScreenShare,
+    toggleRaiseHand,
+    sendMessage,
+    leaveRoom,
+  } = useWebRTC(roomId, userName)
+
+  // Track unread messages
+  useEffect(() => {
+    if (!showChat && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1]
+      if (lastMsg.userName !== userName) {
+        setUnreadMessages(prev => prev + 1)
+      }
+    }
+  }, [messages])
+
+  useEffect(() => {
+    if (showChat) setUnreadMessages(0)
+  }, [showChat])
+
+  const handleLeave = () => {
+    leaveRoom()
+    navigate('/')
+  }
+
+  const handleCopyRoomId = () => {
+    navigator.clipboard.writeText(roomId).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    })
+  }
+
+  const handleToggleChat = () => {
+    setShowChat(prev => !prev)
+    if (showParticipants) setShowParticipants(false)
+  }
+
+  const handleToggleParticipants = () => {
+    setShowParticipants(prev => !prev)
+    if (showChat) setShowChat(false)
+  }
+
+  return (
+    <div className="room-page">
+      {/* Header */}
+      <div className="room-header">
+        <div className="room-info">
+          <span className="room-logo">📹</span>
+          <span className="room-name">MeetNow</span>
+          <div className="room-id-badge" onClick={handleCopyRoomId} title="Click to copy">
+            <span className="room-id-text">{roomId}</span>
+            <span className="copy-icon">{copied ? '✅' : '📋'}</span>
+          </div>
+        </div>
+        <div className="room-status">
+          <div className={`status-dot ${connectionStatus}`} />
+          <span className="status-text">
+            {connectionStatus === 'connected' ? 'Connected' :
+             connectionStatus === 'connecting' ? 'Connecting...' : 'Error'}
+          </span>
+          <span className="participant-count">
+            👥 {participants.length + 1}
+          </span>
+        </div>
+      </div>
+
+      {/* Main Area */}
+      <div className="room-main">
+        {/* Video Area */}
+        <div className="video-area">
+          <VideoGrid
+            localStream={localStream}
+            remoteStreams={remoteStreams}
+            participants={participants}
+            localUserName={userName}
+            audioEnabled={audioEnabled}
+            videoEnabled={videoEnabled}
+            isScreenSharing={isScreenSharing}
+            handRaised={handRaised}
+          />
+        </div>
+
+        {/* Side Panel */}
+        {(showChat || showParticipants) && (
+          <div className="side-panel">
+            {showChat && (
+              <ChatPanel
+                messages={messages}
+                onSendMessage={sendMessage}
+                userName={userName}
+                onClose={() => setShowChat(false)}
+              />
+            )}
+            {showParticipants && (
+              <ParticipantsList
+                participants={participants}
+                localUserName={userName}
+                onClose={() => setShowParticipants(false)}
+              />
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Controls */}
+      <Controls
+        audioEnabled={audioEnabled}
+        videoEnabled={videoEnabled}
+        isScreenSharing={isScreenSharing}
+        handRaised={handRaised}
+        showChat={showChat}
+        showParticipants={showParticipants}
+        unreadMessages={unreadMessages}
+        participantCount={participants.length + 1}
+        onToggleAudio={toggleAudio}
+        onToggleVideo={toggleVideo}
+        onToggleScreenShare={toggleScreenShare}
+        onToggleRaiseHand={toggleRaiseHand}
+        onToggleChat={handleToggleChat}
+        onToggleParticipants={handleToggleParticipants}
+        onLeave={handleLeave}
+      />
+
+      {/* Notifications */}
+      <Notifications notifications={notifications} />
+    </div>
+  )
+}
+
+export default RoomPage
