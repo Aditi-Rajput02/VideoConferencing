@@ -5,18 +5,26 @@
 //   POST /requests               — add/update/clear requests
 //   POST /verify                 — verify email or student ID (server-side, credentials never sent to browser)
 //   GET  /config                 — return only non-sensitive config (requireApproval flag)
+//   GET  /lock                   — get current room lock state
+//   POST /lock                   — set room lock state { locked: true/false }
 
 const http = require('http');
 const fs   = require('fs');
 const path = require('path');
 
-const PORT         = 8080;
+const PORT          = 8080;
 const REQUESTS_FILE = path.join(__dirname, 'requests.json');
 const DATA_FILE     = path.join(__dirname, 'data.json');
+const LOCK_FILE     = path.join(__dirname, 'lock.json');
 
 // Ensure requests file exists
 if (!fs.existsSync(REQUESTS_FILE)) {
   fs.writeFileSync(REQUESTS_FILE, '[]', 'utf8');
+}
+
+// Ensure lock file exists (default: unlocked)
+if (!fs.existsSync(LOCK_FILE)) {
+  fs.writeFileSync(LOCK_FILE, JSON.stringify({ locked: false }), 'utf8');
 }
 
 function readRequests() {
@@ -31,6 +39,15 @@ function writeRequests(data) {
 function readData() {
   try { return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); }
   catch { return null; }
+}
+
+function readLock() {
+  try { return JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')); }
+  catch { return { locked: false }; }
+}
+
+function writeLock(state) {
+  fs.writeFileSync(LOCK_FILE, JSON.stringify(state, null, 2), 'utf8');
 }
 
 function setCORSHeaders(res) {
@@ -71,6 +88,35 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       requireApproval: data?.meeting?.requireApproval ?? true,
     }));
+    return;
+  }
+
+  // ── GET /lock — return current lock state ──────────────────────────────────
+  if (req.method === 'GET' && pathname === '/lock') {
+    const lock = readLock();
+    res.writeHead(200);
+    res.end(JSON.stringify(lock));
+    return;
+  }
+
+  // ── POST /lock — set lock state ────────────────────────────────────────────
+  if (req.method === 'POST' && pathname === '/lock') {
+    let body;
+    try { body = await readBody(req); }
+    catch {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      return;
+    }
+    if (typeof body.locked !== 'boolean') {
+      res.writeHead(400);
+      res.end(JSON.stringify({ error: 'Missing locked boolean' }));
+      return;
+    }
+    writeLock({ locked: body.locked });
+    console.log(`🔒 Room ${body.locked ? 'LOCKED' : 'UNLOCKED'} by host`);
+    res.writeHead(200);
+    res.end(JSON.stringify({ success: true, locked: body.locked }));
     return;
   }
 
@@ -172,6 +218,18 @@ const server = http.createServer(async (req, res) => {
     const requests = readRequests();
 
     if (action === 'add') {
+      // ── Check if room is locked before accepting new requests ──
+      const lock = readLock();
+      if (lock.locked) {
+        res.writeHead(200);
+        res.end(JSON.stringify({
+          success: false,
+          locked: true,
+          message: 'The meeting is currently locked by the host. Please try again later.',
+        }));
+        return;
+      }
+
       const request = body.request;
       if (!request || !request.id) {
         res.writeHead(400);
@@ -212,6 +270,8 @@ const server = http.createServer(async (req, res) => {
 
     if (action === 'clear') {
       writeRequests([]);
+      // Also unlock the room when host clears (meeting ended)
+      writeLock({ locked: false });
       res.writeHead(200);
       res.end(JSON.stringify({ success: true }));
       return;
@@ -239,7 +299,7 @@ server.on('error', (err) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`✅ Meeting server running at http://localhost:${PORT}`);
-  console.log(`   Endpoints: GET /config, POST /verify, GET/POST /requests`);
+  console.log(`   Endpoints: GET /config, POST /verify, GET/POST /requests, GET/POST /lock`);
   console.log(`   Data file: ${DATA_FILE}`);
   console.log(`   Press Ctrl+C to stop.`);
 });

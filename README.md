@@ -51,6 +51,7 @@ Open a terminal and run:
 
 ```bash
 node backend/server.cjs
+
 ```
 
 You should see:

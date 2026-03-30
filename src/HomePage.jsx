@@ -85,27 +85,16 @@ export default function HomePage() {
   };
 
   return (
-    <div className="d-flex align-items-center justify-content-center py-5">
+    <div className="d-flex align-items-center justify-content-center py-3">
       <div className="container">
         <div className="row align-items-center g-5">
 
           {/* ── Left: Marketing ── */}
           <div className="col-lg-6">
-            <span
-              className="badge fw-semibold px-3 py-2 mb-3 d-inline-block"
-              style={{ fontSize: '0.75rem', letterSpacing: '0.05em', background: '#dbeafe', color: '#1d4ed8' }}
-            >
-              Crystal Clear Video Meetings
-            </span>
 
             <h1 className="display-5 fw-bold text-dark mb-3 lh-sm">
               Connect with clarity,<br />collaborate with ease
             </h1>
-
-            <p className="lead text-secondary mb-4">
-              Jitsi-powered video conferencing. No signup required, no downloads needed.
-              Start your meeting in seconds.
-            </p>
 
             {/* Feature cards */}
             <div className="row g-3 mb-4">
@@ -156,7 +145,6 @@ export default function HomePage() {
             <div className="card shadow border-0 rounded-4 p-4">
               <div className="card-body">
                 <h2 className="fw-bold text-dark mb-1">Start a meeting</h2>
-                <p className="text-secondary small mb-4">No account needed</p>
 
                 {/* Name input */}
                 <div className="mb-3">
@@ -227,12 +215,6 @@ export default function HomePage() {
                     </button>
                   </form>
                 )}
-
-                <div className="border-top mt-4 pt-3 text-center">
-                  <small className="text-secondary">
-                    ✓ No signup required · ✓ Free to use · ✓ Share link with others
-                  </small>
-                </div>
               </div>
             </div>
           </div>

@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Routes, Route, useNavigate } from 'react-router-dom';
 import HomePage from './HomePage.jsx';
 import JoinVerifyPage from './JoinVerifyPage.jsx';
-import { getRequests, updateRequestStatus, clearRequests } from './meetingStore.js';
+import { getRequests, updateRequestStatus, clearRequests, setLockState } from './meetingStore.js';
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function encodeRoom(roomName) {
@@ -142,11 +142,20 @@ function ShareLinkPanel({ roomName, openUpward = false }) {
 function MeetingPage({ roomName, userName, isHost, pendingRequests, onApprove, onDeny, onExit }) {
   const containerRef = useRef(null);
   const apiRef = useRef(null);
+  const [roomLocked, setRoomLocked] = useState(false);
+
+  const toggleLock = async () => {
+    const newLocked = !roomLocked;
+    setRoomLocked(newLocked);
+    // Persist lock state to backend so students are blocked server-side
+    await setLockState(newLocked);
+  };
 
   useEffect(() => {
     if (!containerRef.current) return;
+    const APP_ID = 'vpaas-magic-cookie-fa4f38993e2043bba918953da435a982';
     const options = {
-      roomName,
+      roomName: `${APP_ID}/${roomName}`,
       width: '100%',
       height: '100%',
       parentNode: containerRef.current,
@@ -173,9 +182,12 @@ function MeetingPage({ roomName, userName, isHost, pendingRequests, onApprove, o
       userInfo: { displayName: userName },
     };
     if (window.JitsiMeetExternalAPI) {
-      const api = new window.JitsiMeetExternalAPI('meet.jit.si', options);
+      const api = new window.JitsiMeetExternalAPI('8x8.vc', options);
       apiRef.current = api;
       api.addEventListener('videoConferenceJoined', () => api.executeCommand('displayName', userName));
+      // Redirect to home when user leaves via Jitsi toolbar hangup button
+      api.addEventListener('readyToClose', () => { onExit(); });
+      api.addEventListener('videoConferenceLeft', () => { onExit(); });
     }
     return () => { if (apiRef.current) { apiRef.current.dispose(); apiRef.current = null; } };
   }, [roomName, userName]);
@@ -215,15 +227,34 @@ function MeetingPage({ roomName, userName, isHost, pendingRequests, onApprove, o
           )}
         </div>
 
-        {/* Right side: Exit button */}
-        <button onClick={onExit} style={{
-          background:'#ef4444', color:'#fff', border:'none', fontWeight:600,
-          padding:'0.4rem 1.1rem', borderRadius:'2rem', fontSize:'0.88rem',
-          cursor:'pointer', display:'flex', alignItems:'center', gap:'0.4rem',
-          flexShrink:0,
-        }}>
-          🚪 Exit
-        </button>
+        {/* Right side: Lock button (host only) + Exit button */}
+        <div style={{ display:'flex', alignItems:'center', gap:'0.5rem', flexShrink:0 }}>
+          {isHost && (
+            <button onClick={toggleLock} title={roomLocked ? 'Unlock Room' : 'Lock Room'} style={{
+              background: roomLocked ? '#f59e0b' : 'rgba(255,255,255,0.1)',
+              color: roomLocked ? '#1c1917' : '#fff',
+              border: roomLocked ? 'none' : '1px solid rgba(255,255,255,0.2)',
+              fontWeight: 600,
+              padding: '0.4rem 1.1rem',
+              borderRadius: '2rem',
+              fontSize: '0.88rem',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              transition: 'all 0.2s',
+            }}>
+              {roomLocked ? '🔒 Locked' : '🔓 Lock Room'}
+            </button>
+          )}
+          <button onClick={onExit} style={{
+            background:'#ef4444', color:'#fff', border:'none', fontWeight:600,
+            padding:'0.4rem 1.1rem', borderRadius:'2rem', fontSize:'0.88rem',
+            cursor:'pointer', display:'flex', alignItems:'center', gap:'0.4rem',
+          }}>
+            🚪 Exit
+          </button>
+        </div>
       </div>
 
       {/* Approval toasts (host only) — bottom-right, above the bar */}
@@ -242,9 +273,9 @@ export default function VideoConferencingApp() {
   const [pendingRequests, setPendingRequests] = useState([]);
   const navigate = useNavigate();
 
-  // ── Poll backend every 2 seconds ONLY while in a meeting ──
+  // ── Poll backend every 2 seconds ONLY when host is in a meeting ──
   useEffect(() => {
-    if (!meeting) return;
+    if (!meeting || !meeting.isHost) return;
     const sync = async () => {
       const reqs = await getRequests();
       setPendingRequests(reqs);

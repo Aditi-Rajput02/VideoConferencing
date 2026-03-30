@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { addRequest, getRequests, VERIFY_URL, CONFIG_URL } from './meetingStore.js';
+import { addRequest, getRequests, VERIFY_URL, CONFIG_URL, LOCK_URL } from './meetingStore.js';
 
 function decodeRoom(encoded) {
   try {
@@ -16,7 +16,7 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
   const navigate = useNavigate();
   const roomName = decodeRoom(encodedRoom);
 
-  const [step, setStep] = useState('verify'); // 'verify' | 'name' | 'waiting' | 'denied'
+  const [step, setStep] = useState('verify'); // 'verify' | 'name' | 'waiting' | 'denied' | 'locked'
   const [idInput, setIdInput] = useState('');
   const [nameInput, setNameInput] = useState('');
   const [idError, setIdError] = useState('');
@@ -105,7 +105,7 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
   };
 
   // ── STEP 2: Confirm name & submit join request ───────────────────────────────
-  const handleSubmitName = (e) => {
+  const handleSubmitName = async (e) => {
     e.preventDefault();
     if (!nameInput.trim()) { setNameError('Please enter your display name'); return; }
 
@@ -115,17 +115,34 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
       // Instant join for hosts or when approval is off
       onJoin(roomName, nameInput.trim(), verifiedMember?.isHost || false);
     } else {
-      // Write request directly to localStorage so host sees it cross-tab
+      // Check if room is locked before submitting request
       const id = `req_${Date.now()}`;
+      try {
+        const res = await fetch('http://localhost:8080/requests', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'add',
+            request: {
+              id,
+              roomName,
+              memberName: nameInput.trim(),
+              studentId: verifiedMember.studentId || verifiedMember.id,
+              email: verifiedMember.email,
+              status: 'pending',
+            },
+          }),
+        });
+        const data = await res.json();
+        if (data.locked) {
+          // Room is locked — show locked message
+          setStep('locked');
+          return;
+        }
+      } catch {
+        // fallback: proceed to waiting
+      }
       setRequestId(id);
-      addRequest({
-        id,
-        roomName,
-        memberName: nameInput.trim(),
-        studentId: verifiedMember.studentId || verifiedMember.id,
-        email: verifiedMember.email,
-        status: 'pending',
-      });
       setStep('waiting');
     }
   };
@@ -152,6 +169,42 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
           <h3 className="fw-bold text-danger mt-3">Access Denied</h3>
           <p className="text-secondary mb-4">The host has declined your request to join this meeting.</p>
           <button className="btn btn-outline-secondary px-4" onClick={() => navigate('/')}>← Back to Home</button>
+        </div>
+      </Card>
+    );
+  }
+
+  // ── LOCKED ──────────────────────────────────────────────────────────────────
+  if (step === 'locked') {
+    return (
+      <Card>
+        <div className="text-center">
+          <div style={{ fontSize: '3.5rem' }}>🔒</div>
+          <h3 className="fw-bold text-warning mt-3">Meeting is Locked</h3>
+          <p className="text-secondary mb-3">
+            Hi <strong>{nameInput}</strong>, the host has locked this meeting.<br />
+            New participants cannot join at this time.
+          </p>
+          <div className="alert alert-warning border-0 rounded-3 text-start small mb-4">
+            <div className="d-flex gap-2 align-items-center">
+              <span>⏳</span>
+              <span>Please try again later when the host unlocks the meeting.</span>
+            </div>
+          </div>
+          <div className="d-flex gap-2 justify-content-center">
+            <button
+              className="btn btn-outline-primary px-4"
+              onClick={() => setStep('name')}
+            >
+              ↩ Try Again
+            </button>
+            <button
+              className="btn btn-outline-secondary px-4"
+              onClick={() => navigate('/')}
+            >
+              ← Back to Home
+            </button>
+          </div>
         </div>
       </Card>
     );
@@ -203,10 +256,10 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
 
         {/* Verified badge */}
         <div className="alert alert-success border-0 rounded-3 d-flex align-items-center gap-3 mb-4 py-2">
-          <span style={{ fontSize:'1.25rem' }}>🎓</span>
+         
           <div>
             <div className="fw-semibold small">
-              {verifiedMember.isHost ? `${verifiedMember.role === 'host' ? '👑 Host' : '🔑 Sub-Host'}` : '🎓 Student'}
+              {verifiedMember.isHost ? `${verifiedMember.role === 'host' ? 'Host' : 'Sub-Host'}` : ' Student'}
               &nbsp;— {verifiedMember.email}
             </div>
             {verifiedMember.studentId && (
@@ -232,8 +285,8 @@ export default function JoinVerifyPage({ onJoin, onRequestJoin, pendingRequests 
             className="btn btn-lg w-100 fw-semibold text-white d-flex align-items-center justify-content-center gap-2"
             style={{ background:'linear-gradient(135deg,#2563eb,#0891b2)', border:'none' }}>
             {requireApproval && !verifiedMember?.isHost
-              ? <><span>📨</span> Request to Join</>
-              : <><span>🚀</span> Join Meeting</>
+              ? <><span></span> Request to Join</>
+              : <><span></span> Join Meeting</>
             }
           </button>
 
