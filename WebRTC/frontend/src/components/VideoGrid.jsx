@@ -16,23 +16,28 @@ const VideoTile = ({ stream, userName, isLocal, isScreenSharing, audioEnabled, v
     }
   }, [stream])
 
-  // When videoEnabled changes, ensure play/pause is handled
+  // When videoEnabled or isScreenSharing changes, ensure play is triggered
   useEffect(() => {
     if (!videoRef.current || !stream) return
     const videoTracks = stream.getVideoTracks()
-    if (videoTracks.length > 0 && videoEnabled) {
+    if (videoTracks.length > 0 && (videoEnabled || isScreenSharing)) {
       videoRef.current.play().catch(() => {})
     }
-  }, [videoEnabled, stream])
+  }, [videoEnabled, isScreenSharing, stream])
 
   const initials = userName
     ? userName.split(' ').map(n => n[0]).join('').toUpperCase().substring(0, 2)
     : '?'
 
-  const showVideo = stream && videoEnabled !== false
+  // Show video if: stream exists AND (video is enabled OR currently screen sharing)
+  // This ensures screen share is visible even if the participant had video off before sharing
+  const showVideo = stream && (videoEnabled !== false || isScreenSharing)
 
   return (
-    <div className={`video-tile ${isLocal ? 'local' : 'remote'} ${isScreenSharing ? 'screen-sharing' : ''}`}>
+    <div className={`video-tile ${isLocal ? 'local' : 'remote'} ${isScreenSharing ? 'screen-sharing' : ''} ${handRaised ? 'hand-raised' : ''}`}>
+      {handRaised && (
+        <div className="hand-raised-badge">✋ Hand Raised</div>
+      )}
       {/* Always keep video element mounted to avoid srcObject loss */}
       <video
         ref={videoRef}
@@ -60,7 +65,7 @@ const VideoTile = ({ stream, userName, isLocal, isScreenSharing, audioEnabled, v
         <div className="tile-indicators">
           {handRaised && <span className="indicator">✋</span>}
           {audioEnabled === false && <span className="indicator muted">🔇</span>}
-          {videoEnabled === false && <span className="indicator">📷</span>}
+          {!isScreenSharing && videoEnabled === false && <span className="indicator">📷</span>}
         </div>
       </div>
     </div>

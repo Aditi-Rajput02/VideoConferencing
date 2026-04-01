@@ -23,6 +23,7 @@
 }
 .video-tile.local { border-color: rgba(108, 99, 255, 0.3); }
 .video-tile.screen-sharing { border-color: rgba(67, 233, 123, 0.5); }
+.video-tile.hand-raised { border-color: #f5c518; box-shadow: 0 0 0 2px rgba(245, 197, 24, 0.25); }
 .video-tile:hover { border-color: rgba(108, 99, 255, 0.5); }
 
 .video-element {
@@ -88,6 +89,31 @@
 .tile-indicators { display: flex; gap: 4px; }
 .indicator { font-size: 0.85rem; background: rgba(0,0,0,0.5); border-radius: 4px; padding: 2px 4px; }
 .indicator.muted { background: rgba(244, 67, 54, 0.3); }
+.indicator.hand { background: rgba(245, 197, 24, 0.25); border: 1px solid rgba(245, 197, 24, 0.5); }
+
+/* Raised hand badge in top-left corner of tile */
+.hand-raised-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  background: #f5c518;
+  color: #1a1a1a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border-radius: 20px;
+  padding: 3px 10px 3px 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 2px 8px rgba(245, 197, 24, 0.4);
+  animation: handPulse 1.5s ease-in-out infinite;
+  z-index: 2;
+}
+
+@keyframes handPulse {
+  0%, 100% { box-shadow: 0 2px 8px rgba(245, 197, 24, 0.4); }
+  50%       { box-shadow: 0 2px 16px rgba(245, 197, 24, 0.75); }
+}
 
 @media (max-width: 768px) {
   .video-grid.grid-4, .video-grid.grid-6, .video-grid.grid-many { grid-template-columns: repeat(2, 1fr); }

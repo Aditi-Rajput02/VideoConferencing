@@ -21,7 +21,6 @@ const RoomPage = () => {
   const [showChat, setShowChat] = useState(false)
   const [showParticipants, setShowParticipants] = useState(false)
   const [unreadMessages, setUnreadMessages] = useState(0)
-  const [copied, setCopied] = useState(false)
 
   const handleNameConfirm = () => {
     const trimmed = nameInput.trim()
@@ -59,7 +58,7 @@ const RoomPage = () => {
         setUnreadMessages(prev => prev + 1)
       }
     }
-  }, [messages])
+  }, [messages, showChat, userName])
 
   useEffect(() => {
     if (showChat) setUnreadMessages(0)
@@ -68,13 +67,6 @@ const RoomPage = () => {
   const handleLeave = () => {
     leaveRoom()
     navigate('/')
-  }
-
-  const handleCopyRoomId = () => {
-    navigator.clipboard.writeText(roomId).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    })
   }
 
   const handleToggleChat = () => {
@@ -130,10 +122,6 @@ const RoomPage = () => {
         <div className="room-info">
           <span className="room-logo">📹</span>
           <span className="room-name">MeetNow</span>
-          <div className="room-id-badge" onClick={handleCopyRoomId} title="Click to copy">
-            <span className="room-id-text">{roomId}</span>
-            <span className="copy-icon">{copied ? '✅' : '📋'}</span>
-          </div>
         </div>
         <div className="room-status">
           <div className={`status-dot ${connectionStatus}`} />
@@ -202,6 +190,8 @@ const RoomPage = () => {
         onToggleChat={handleToggleChat}
         onToggleParticipants={handleToggleParticipants}
         onLeave={handleLeave}
+        roomId={roomId}
+        hostName={userName}
       />
 
       {/* Notifications */}

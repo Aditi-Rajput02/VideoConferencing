@@ -8,6 +8,70 @@ const { v4: uuidv4 } = require('uuid');
 const app = express();
 const server = http.createServer(app);
 
+// ─── SECURITY HEADERS ────────────────────────────────────────────────────────
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-XSS-Protection', '1; mode=block');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// ─── SIMPLE IN-MEMORY RATE LIMITER ───────────────────────────────────────────
+const rateLimitMap = new Map();
+const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
+const RATE_LIMIT_MAX = 60; // max 60 requests per minute per IP
+
+function rateLimit(req, res, next) {
+  const ip = req.ip || req.connection.remoteAddress;
+  const now = Date.now();
+  const entry = rateLimitMap.get(ip) || { count: 0, start: now };
+
+  if (now - entry.start > RATE_LIMIT_WINDOW_MS) {
+    entry.count = 1;
+    entry.start = now;
+  } else {
+    entry.count++;
+  }
+
+  rateLimitMap.set(ip, entry);
+
+  if (entry.count > RATE_LIMIT_MAX) {
+    return res.status(429).json({ error: 'Too many requests. Please try again later.' });
+  }
+  next();
+}
+
+// Clean up rate limit map every 5 minutes
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, entry] of rateLimitMap.entries()) {
+    if (now - entry.start > RATE_LIMIT_WINDOW_MS * 2) {
+      rateLimitMap.delete(ip);
+    }
+  }
+}, 5 * 60 * 1000);
+
+// ─── SOCKET RATE LIMITER ─────────────────────────────────────────────────────
+const socketRateLimitMap = new Map();
+const SOCKET_RATE_LIMIT_WINDOW_MS = 10 * 1000; // 10 seconds
+const SOCKET_RATE_LIMIT_MAX = 30; // max 30 socket events per 10 seconds
+
+function socketRateLimit(socketId) {
+  const now = Date.now();
+  const entry = socketRateLimitMap.get(socketId) || { count: 0, start: now };
+
+  if (now - entry.start > SOCKET_RATE_LIMIT_WINDOW_MS) {
+    entry.count = 1;
+    entry.start = now;
+  } else {
+    entry.count++;
+  }
+
+  socketRateLimitMap.set(socketId, entry);
+  return entry.count <= SOCKET_RATE_LIMIT_MAX;
+}
+
 const PORT = process.env.PORT || 5000;
 const CLIENT_URL = process.env.CLIENT_URL || 'http://localhost:3000';
 
@@ -53,7 +117,8 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '10kb' }));
+app.use(rateLimit);
 
 // Socket.io setup
 const io = new Server(server, {
@@ -143,9 +208,24 @@ app.get('/api/rooms/:roomId', (req, res) => {
 io.on('connection', (socket) => {
   console.log(`[Socket] Connected: ${socket.id}`);
 
+  // Middleware: rate limit all socket events
+  socket.use(([event], next) => {
+    if (!socketRateLimit(socket.id)) {
+      console.warn(`[RateLimit] Socket ${socket.id} exceeded event rate limit`);
+      return; // silently drop
+    }
+    next();
+  });
+
   // ── JOIN ROOM ──────────────────────────────────────────────────────────────
   socket.on('join-room', ({ roomId, userName }) => {
     if (!roomId || !userName) return;
+    // Sanitize inputs
+    const safeRoomId = String(roomId).trim().substring(0, 50).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeUserName = String(userName).trim().substring(0, 30);
+    if (!safeRoomId || !safeUserName) return;
+    roomId = safeRoomId;
+    userName = safeUserName;
 
     const room = getOrCreateRoom(roomId);
 
@@ -294,11 +374,15 @@ io.on('connection', (socket) => {
     const room = rooms.get(roomId);
     if (!room || !message?.trim()) return;
 
+    // Sanitize message
+    const safeMessage = String(message).trim().substring(0, 500);
+    if (!safeMessage) return;
+
     const msgObj = {
       id: uuidv4(),
       userId: socket.id,
       userName: socket.userName,
-      message: message.trim().substring(0, 1000), // cap at 1000 chars
+      message: safeMessage,
       timestamp: new Date().toISOString(),
     };
 
@@ -314,6 +398,7 @@ io.on('connection', (socket) => {
   // ── DISCONNECT ─────────────────────────────────────────────────────────────
 
   socket.on('disconnect', (reason) => {
+    socketRateLimitMap.delete(socket.id);
     console.log(`[Socket] Disconnected: ${socket.id} (${reason})`);
 
     const roomId = socket.roomId;

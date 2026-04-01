@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { getSocket, disconnectSocket } from '../services/socket.js'
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000'
-
 // Default ICE servers (STUN only) used until server sends its config
 const DEFAULT_ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
@@ -13,12 +11,19 @@ const DEFAULT_ICE_SERVERS = [
 ]
 
 const useWebRTC = (roomId, userName) => {
+  // Restore media preferences from sessionStorage so refresh keeps the same state
   const [localStream, setLocalStream] = useState(null)
   const [remoteStreams, setRemoteStreams] = useState({})
   const [participants, setParticipants] = useState([])
   const [messages, setMessages] = useState([])
-  const [audioEnabled, setAudioEnabled] = useState(true)
-  const [videoEnabled, setVideoEnabled] = useState(true)
+  const [audioEnabled, setAudioEnabled] = useState(() => {
+    const saved = sessionStorage.getItem('audioEnabled')
+    return saved === null ? true : saved === 'true'
+  })
+  const [videoEnabled, setVideoEnabled] = useState(() => {
+    const saved = sessionStorage.getItem('videoEnabled')
+    return saved === null ? true : saved === 'true'
+  })
   const [isScreenSharing, setIsScreenSharing] = useState(false)
   const [handRaised, setHandRaised] = useState(false)
   const [notifications, setNotifications] = useState([])
@@ -27,6 +32,7 @@ const useWebRTC = (roomId, userName) => {
   const localStreamRef = useRef(null)
   const screenStreamRef = useRef(null)
   const cameraTrackRef = useRef(null)        // Keep reference to original camera track
+  const videoEnabledBeforeScreenShare = useRef(true) // Track video state before screen share
   const peerConnectionsRef = useRef({})
   const iceCandidateQueues = useRef({})      // Queue ICE candidates until remote desc is set
   const iceServersRef = useRef(DEFAULT_ICE_SERVERS) // Dynamic ICE servers from backend
@@ -48,12 +54,12 @@ const useWebRTC = (roomId, userName) => {
     // Initialize ICE candidate queue for this peer
     iceCandidateQueues.current[peerId] = []
 
-    // Add local tracks
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(track => {
-        pc.addTrack(track, localStreamRef.current)
-      })
-    }
+        // Add local tracks (always use localStreamRef which has the real camera stream)
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach(track => {
+            pc.addTrack(track, localStreamRef.current)
+          })
+        }
 
     // Handle remote stream - fires for new tracks AND replaced tracks (screen share)
     pc.ontrack = (event) => {
@@ -158,7 +164,27 @@ const useWebRTC = (roomId, userName) => {
         localStreamRef.current = stream
         // Store camera track reference for screen share restore
         cameraTrackRef.current = stream.getVideoTracks()[0] || null
-        setLocalStream(stream)
+
+        // Restore saved media state: disable audio/video tracks if they were off before refresh
+        const savedAudio = sessionStorage.getItem('audioEnabled')
+        const savedVideo = sessionStorage.getItem('videoEnabled')
+
+        if (savedAudio === 'false') {
+          const audioTrack = stream.getAudioTracks()[0]
+          if (audioTrack) audioTrack.enabled = false
+        }
+
+        if (savedVideo === 'false') {
+          // Stop the video track entirely so camera light turns off
+          const videoTrack = stream.getVideoTracks()[0]
+          if (videoTrack) {
+            videoTrack.stop()
+            stream.removeTrack(videoTrack)
+            cameraTrackRef.current = null
+          }
+        }
+
+        setLocalStream(new MediaStream(stream.getTracks()))
         setConnectionStatus('connected')
 
         // Connect socket
@@ -311,14 +337,13 @@ const useWebRTC = (roomId, userName) => {
         })
 
         // Raise hand
-        socket.on('user-raise-hand', ({ userId, raised }) => {
+        socket.on('user-raise-hand', ({ userId, userName: raisedUserName, raised }) => {
           if (!mounted) return
           setParticipants(prev =>
             prev.map(p => p.id === userId ? { ...p, handRaised: raised } : p)
           )
-          if (raised) {
-            const participant = participants.find(p => p.id === userId)
-            if (participant) addNotification(`${participant.name} raised their hand ✋`, 'info')
+          if (raised && raisedUserName) {
+            addNotification(`${raisedUserName} raised their hand ✋`, 'info')
           }
         })
 
@@ -354,6 +379,7 @@ const useWebRTC = (roomId, userName) => {
     if (audioTrack) {
       audioTrack.enabled = !audioTrack.enabled
       setAudioEnabled(audioTrack.enabled)
+      sessionStorage.setItem('audioEnabled', String(audioTrack.enabled))
       socketRef.current?.emit('media-state-change', {
         roomId,
         audioEnabled: audioTrack.enabled,
@@ -365,6 +391,8 @@ const useWebRTC = (roomId, userName) => {
   // Toggle video - properly stops/starts camera hardware (turns off camera light)
   const toggleVideo = useCallback(async () => {
     if (!localStreamRef.current) return
+    // Don't allow toggling camera while screen sharing is active
+    if (isScreenSharing) return
     const videoTrack = localStreamRef.current.getVideoTracks()[0]
 
     if (videoEnabled) {
@@ -384,6 +412,7 @@ const useWebRTC = (roomId, userName) => {
       })
 
       setVideoEnabled(false)
+      sessionStorage.setItem('videoEnabled', 'false')
       setLocalStream(new MediaStream(localStreamRef.current.getTracks()))
       socketRef.current?.emit('media-state-change', { roomId, audioEnabled, videoEnabled: false })
     } else {
@@ -412,38 +441,76 @@ const useWebRTC = (roomId, userName) => {
         await Promise.all(replacePromises)
 
         setVideoEnabled(true)
+        sessionStorage.setItem('videoEnabled', 'true')
         setLocalStream(new MediaStream(localStreamRef.current.getTracks()))
         socketRef.current?.emit('media-state-change', { roomId, audioEnabled, videoEnabled: true })
       } catch (err) {
         console.error('Error enabling video:', err)
       }
     }
-  }, [roomId, audioEnabled, videoEnabled])
+  }, [roomId, audioEnabled, videoEnabled, isScreenSharing])
 
   // Helper to restore camera after screen share ends
   const restoreCameraAfterScreenShare = useCallback(async () => {
+    // Stop the screen capture stream
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach(t => t.stop())
       screenStreamRef.current = null
     }
 
-    // Use stored camera track ref, or get current video track from localStream
-    const cameraTrack = cameraTrackRef.current && cameraTrackRef.current.readyState !== 'ended'
-      ? cameraTrackRef.current
-      : localStreamRef.current?.getVideoTracks()[0]
-
-    if (cameraTrack) {
-      // Make sure it's in the local stream
-      if (!localStreamRef.current.getTracks().includes(cameraTrack)) {
-        localStreamRef.current.addTrack(cameraTrack)
+    // Remove any screen track that was added to localStreamRef during screen share
+    const screenTracks = localStreamRef.current?.getVideoTracks() || []
+    screenTracks.forEach(t => {
+      if (t !== cameraTrackRef.current) {
+        localStreamRef.current.removeTrack(t)
+        t.stop()
       }
-      // Restore in all peer connections
-      const restorePromises = Object.values(peerConnectionsRef.current).map(pc => {
+    })
+
+    // Determine if we had video enabled before screen share started
+    const hadVideoEnabled = videoEnabledBeforeScreenShare.current
+
+    if (hadVideoEnabled) {
+      // Try to use the stored camera track if it's still alive
+      let cameraTrack = cameraTrackRef.current && cameraTrackRef.current.readyState !== 'ended'
+        ? cameraTrackRef.current
+        : null
+
+      // If camera track is gone/ended, re-acquire from getUserMedia
+      if (!cameraTrack) {
+        try {
+          const newStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+          })
+          cameraTrack = newStream.getVideoTracks()[0]
+          cameraTrackRef.current = cameraTrack
+        } catch (err) {
+          console.error('[ScreenShare] Failed to re-acquire camera after screen share:', err)
+        }
+      }
+
+      if (cameraTrack) {
+        // Ensure the camera track is in localStreamRef
+        if (!localStreamRef.current.getTracks().includes(cameraTrack)) {
+          localStreamRef.current.addTrack(cameraTrack)
+        }
+        // Restore camera track in all peer connections
+        const restorePromises = Object.values(peerConnectionsRef.current).map(pc => {
+          const sender = pc.getSenders().find(s => s.track?.kind === 'video' || s.track === null)
+          if (sender) return sender.replaceTrack(cameraTrack)
+          return Promise.resolve()
+        })
+        await Promise.all(restorePromises)
+      }
+
+      setVideoEnabled(true)
+    } else {
+      // Video was off before screen share — restore null/off state in peers
+      Object.values(peerConnectionsRef.current).forEach(pc => {
         const sender = pc.getSenders().find(s => s.track?.kind === 'video' || s.track === null)
-        if (sender) return sender.replaceTrack(cameraTrack)
-        return Promise.resolve()
+        if (sender) sender.replaceTrack(null).catch(() => {})
       })
-      await Promise.all(restorePromises)
+      setVideoEnabled(false)
     }
 
     setLocalStream(new MediaStream(localStreamRef.current.getTracks()))
@@ -465,6 +532,9 @@ const useWebRTC = (roomId, userName) => {
         screenStreamRef.current = screenStream
         const screenTrack = screenStream.getVideoTracks()[0]
 
+        // Save video state before screen share so we can restore it correctly
+        videoEnabledBeforeScreenShare.current = videoEnabled
+
         // Replace video track in ALL existing peer connections
         const replacePromises = Object.values(peerConnectionsRef.current).map(pc => {
           const sender = pc.getSenders().find(s => s.track?.kind === 'video' || s.track === null)
@@ -478,13 +548,15 @@ const useWebRTC = (roomId, userName) => {
         })
         await Promise.all(replacePromises)
 
+        // Replace the video track in localStreamRef so new peer connections get the screen track
+        const oldVideoTracks = localStreamRef.current.getVideoTracks()
+        oldVideoTracks.forEach(t => localStreamRef.current.removeTrack(t))
+        localStreamRef.current.addTrack(screenTrack)
+
         // Update local stream display to show screen share preview
-        const displayStream = new MediaStream([
-          ...localStreamRef.current.getAudioTracks(),
-          screenTrack,
-        ])
-        setLocalStream(displayStream)
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()))
         setIsScreenSharing(true)
+        setVideoEnabled(true) // Screen share counts as "video on" for display purposes
         socketRef.current?.emit('screen-share-state', { roomId, isSharing: true })
         addNotification('Screen sharing started', 'success')
 
@@ -497,9 +569,10 @@ const useWebRTC = (roomId, userName) => {
           console.error('Screen share error:', err)
           addNotification('Could not start screen sharing', 'error')
         }
+        // If user cancelled (NotAllowedError), do nothing silently
       }
     }
-  }, [isScreenSharing, roomId, addNotification, restoreCameraAfterScreenShare])
+  }, [isScreenSharing, videoEnabled, roomId, addNotification, restoreCameraAfterScreenShare])
 
   // Toggle raise hand
   const toggleRaiseHand = useCallback(() => {
@@ -515,7 +588,7 @@ const useWebRTC = (roomId, userName) => {
     socketRef.current.emit('chat-message', { roomId, message })
   }, [roomId])
 
-  // Leave room
+  // Leave room — clear saved media prefs so next join starts fresh
   const leaveRoom = useCallback(() => {
     Object.values(peerConnectionsRef.current).forEach(pc => pc.close())
     peerConnectionsRef.current = {}
@@ -525,6 +598,8 @@ const useWebRTC = (roomId, userName) => {
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach(t => t.stop())
     }
+    sessionStorage.removeItem('audioEnabled')
+    sessionStorage.removeItem('videoEnabled')
     disconnectSocket()
   }, [])
 
