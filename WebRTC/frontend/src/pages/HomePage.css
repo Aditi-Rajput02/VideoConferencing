@@ -224,3 +224,26 @@
   font-size: 0.8rem;
   color: rgba(255, 255, 255, 0.4);
 }
+
+/* Schedule Button */
+.btn-schedule-home {
+  padding: 12px 28px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 12px;
+  color: rgba(255, 255, 255, 0.75);
+  font-size: 0.95rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-schedule-home:hover {
+  background: rgba(124, 106, 247, 0.15);
+  border-color: rgba(124, 106, 247, 0.4);
+  color: #fff;
+  transform: translateY(-1px);
+}

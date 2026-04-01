@@ -145,6 +145,14 @@ const HomePage = () => {
             <span>Ultra-low latency</span>
           </div>
         </div>
+
+        {/* Schedule Meeting */}
+        <button
+          className="btn-schedule-home"
+          onClick={() => navigate('/schedule')}
+        >
+          📅 Schedule a Meeting
+        </button>
       </div>
     </div>
   )

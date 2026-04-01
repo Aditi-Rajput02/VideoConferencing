@@ -22,7 +22,14 @@
 html, body, #root {
   width: 100%;
   height: 100%;
-  overflow: hidden;
+  overflow: hidden; /* overridden per-page for scrollable pages */
+}
+
+/* Allow scroll on pages that need it (e.g. schedule page) */
+html:has(.schedule-page),
+body:has(.schedule-page),
+#root:has(.schedule-page) {
+  overflow: auto;
 }
 
 body {

@@ -11,13 +11,27 @@ import './RoomPage.css'
 const RoomPage = () => {
   const { roomId } = useParams()
   const navigate = useNavigate()
-  const userName = sessionStorage.getItem('userName') || 'Guest'
+
+  // If no name in sessionStorage, show name prompt before joining
+  const storedName = sessionStorage.getItem('userName')
+  const [userName, setUserName] = useState(storedName || '')
+  const [nameInput, setNameInput] = useState('')
+  const [nameConfirmed, setNameConfirmed] = useState(!!storedName)
 
   const [showChat, setShowChat] = useState(false)
   const [showParticipants, setShowParticipants] = useState(false)
   const [unreadMessages, setUnreadMessages] = useState(0)
   const [copied, setCopied] = useState(false)
 
+  const handleNameConfirm = () => {
+    const trimmed = nameInput.trim()
+    if (!trimmed) return
+    sessionStorage.setItem('userName', trimmed)
+    setUserName(trimmed)
+    setNameConfirmed(true)
+  }
+
+  // Only connect to WebRTC after name is confirmed
   const {
     localStream,
     remoteStreams,
@@ -35,7 +49,7 @@ const RoomPage = () => {
     toggleRaiseHand,
     sendMessage,
     leaveRoom,
-  } = useWebRTC(roomId, userName)
+  } = useWebRTC(nameConfirmed ? roomId : null, userName)
 
   // Track unread messages
   useEffect(() => {
@@ -71,6 +85,42 @@ const RoomPage = () => {
   const handleToggleParticipants = () => {
     setShowParticipants(prev => !prev)
     if (showChat) setShowChat(false)
+  }
+
+  // Show name prompt modal if name not yet confirmed
+  if (!nameConfirmed) {
+    return (
+      <div className="room-name-prompt-overlay">
+        <div className="room-name-prompt-modal">
+          <div className="room-name-prompt-logo">📹</div>
+          <h2>Join Meeting</h2>
+          <p className="room-name-prompt-room">Room: <strong>{roomId}</strong></p>
+          <p className="room-name-prompt-sub">Enter your name to join this meeting</p>
+          <div className="room-name-prompt-field">
+            <label>Your Display Name</label>
+            <input
+              autoFocus
+              type="text"
+              placeholder="e.g. John Doe"
+              value={nameInput}
+              onChange={e => setNameInput(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && handleNameConfirm()}
+              maxLength={30}
+            />
+          </div>
+          <div className="room-name-prompt-actions">
+            <button className="btn-prompt-back" onClick={() => navigate('/')}>← Back</button>
+            <button
+              className="btn-prompt-join"
+              onClick={handleNameConfirm}
+              disabled={!nameInput.trim()}
+            >
+              🚀 Join Meeting
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
